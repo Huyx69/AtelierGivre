@@ -200,7 +200,7 @@ TEXTES = [
      "    const noelProducts = this.PRODUCTS.filter((p) => p.cat === 'Noël').map((p) => ({\n"
      "      id: p.id, name: p.name, desc: p.desc, img: p.img,\n"
      "      priceLabel: this.priceFromLabel(p),\n"
-     "      delayShort: p.delayShort || '72 h à l’avance',\n"
+     "      delayShort: this.delaiCourt(p),\n"
      "      onOpen: () => this.openProduct(p),\n"
      "    }));\n"),
     ("      catEmpty,\n", "      catEmpty,\n      noelProducts,\n      noelHas: noelProducts.length > 0,\n      noelEmpty: noelProducts.length === 0,\n"),

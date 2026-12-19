@@ -859,7 +859,7 @@
       <div style="border-top:1px solid #25344A;padding:22px 26px;background:#172231;">
         <div style="margin-bottom:16px;">
           <label style="display:block;font-size:11.5px;letter-spacing:.8px;text-transform:uppercase;color:#7F92A7;margin-bottom:7px;">Date souhaitée (retrait ou livraison) *</label>
-          <input type="date" min="{{ pickupMin }}" value="{{ pickupDate }}" onInput="{{ onPickupDate }}" style="width:100%;border:1px solid #25344A;border-radius:6px;padding:11px 14px;font-size:14px;color:#EEF4FA;outline:none;transition:border-color .25s ease;" style-focus="border-color:#E2701F;">
+          <input type="date" min="{{ pickupMin }}" max="{{ pickupMax }}" value="{{ pickupDate }}" onInput="{{ onPickupDate }}" style="width:100%;border:1px solid #25344A;border-radius:6px;padding:11px 14px;font-size:14px;color:#EEF4FA;outline:none;transition:border-color .25s ease;" style-focus="border-color:#E2701F;">
           <p style="margin:7px 0 0;font-size:11.5px;line-height:1.6;color:#7F92A7;">{{ pickupHint }}</p>
         </div>
         <div style="display:flex;justify-content:space-between;font-size:13.5px;color:#A9B9CA;margin-bottom:8px;"><span>Sous-total</span><span>{{ subtotalLabel }}</span></div>
@@ -974,7 +974,7 @@
                   <span style="font-size:15px;min-width:20px;text-align:center;">{{ modalQty }}</span>
                   <button onClick="{{ modalInc }}" aria-label="Plus" style="width:32px;height:32px;border:1px solid #25344A;background:#121B27;border-radius:6px;cursor:pointer;color:#EEF4FA;font-size:18px;line-height:1;" style-hover="border-color:#E2701F;color:#F39A4A;">+</button>
                 </div>
-                <button class="hw-btn" onClick="{{ modalAdd }}" style="background:#E2701F;color:#fff;border:none;font-size:13px;letter-spacing:1px;text-transform:uppercase;padding:14px 24px;border-radius:2px;cursor:pointer;transition:background .3s ease;" style-hover="background:#E2701F;"><span class="hw-btn-candle" aria-hidden="true"></span>Ajouter au panier</button>
+                <button class="hw-btn" onClick="{{ modalAdd }}" style="background:#E2701F;color:#fff;border:none;font-size:13px;letter-spacing:1px;text-transform:uppercase;padding:14px 24px;border-radius:2px;cursor:pointer;transition:background .3s ease;" style-hover="background:#E2701F;"><span class="hw-btn-candle" aria-hidden="true"></span>{{ modalAddLabel }}</button>
               </div>
             </div>
           </div>
@@ -1823,11 +1823,45 @@ class Component extends DCLogic {
   onPickupDate = (e) => this.setState({ pickupDate: e.target.value });
   // Délai minimum : 10 jours si le panier contient un number cake / sur-mesure, sinon 72 h.
   pickupLeadDays = () => (this.state.cart.some((it) => it.id === 'number-cake') ? 10 : 3);
-  pickupMinDate = () => {
-    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + this.pickupLeadDays());
+  // Date (AAAA-MM-JJ) dans « jours » jours.
+  dateDans = (jours) => {
+    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + jours);
     const p = (n) => String(n).padStart(2, '0');
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   };
+  // Dates de retrait / livraison imposées par catégorie (même règle côté serveur, create-checkout.js).
+  //   Bûches de Noël : uniquement du 27 au 31 décembre 2026.
+  FENETRES_RETRAIT = {
+    'Noël': { du: '2026-12-27', au: '2026-12-31', texte: 'Bûches de Noël : retrait ou livraison du 27 au 31 décembre uniquement.', fini: 'Les commandes de bûches de Noël sont terminées pour cette saison.', courte: 'Retrait du 27 au 31 décembre' },
+  };
+  fenetreProduit = (p) => (p && this.FENETRES_RETRAIT[p.cat]) || null;
+  // Période commune aux articles du panier qui en ont une (null si aucun).
+  fenetrePanier = () => {
+    let f = null;
+    this.state.cart.forEach((it) => {
+      const g = this.fenetreProduit(this.productById(it.id));
+      if (!g) return;
+      f = f ? { du: g.du > f.du ? g.du : f.du, au: g.au < f.au ? g.au : f.au, texte: g.texte, fini: g.fini } : g;
+    });
+    return f;
+  };
+  // Un produit à dates imposées n'est plus commandable quand le délai de 72 h dépasse sa dernière date.
+  produitCommandable = (p) => {
+    const f = this.fenetreProduit(p);
+    return !f || this.dateDans(3) <= f.au;
+  };
+  // Délai affiché sur les cartes produit.
+  delaiCourt = (p) => {
+    const f = this.fenetreProduit(p);
+    if (f) return this.produitCommandable(p) ? f.courte : 'Commandes terminées';
+    return p.delayShort || '72 h à l’avance';
+  };
+  pickupMinDate = () => {
+    const d = this.dateDans(this.pickupLeadDays());
+    const f = this.fenetrePanier();
+    return f && f.du > d ? f.du : d;
+  };
+  pickupMaxDate = () => { const f = this.fenetrePanier(); return f ? f.au : ''; };
 
   setCat = (name) => this.setState({ activeCat: name });
 
@@ -1954,7 +1988,7 @@ class Component extends DCLogic {
 
   // ── Panier (lignes identifiées par une clé produit + option) ──
   addLine = (product, optIdx, qty, variant) => {
-    if (!product) return;
+    if (!product || !this.produitCommandable(product)) return;
     const src = variant || product;
     const opt = src.options[optIdx] || src.options[0];
     const name = variant ? product.name + ' — ' + variant.label : product.name;
@@ -1999,6 +2033,7 @@ class Component extends DCLogic {
     const deliveryFee = this.feeFor(subtotal);
     if (deliveryFee === null) return; // distance de livraison manquante
     if (!s.pickupDate || s.pickupDate < this.pickupMinDate()) return; // date manquante ou trop proche
+    if (this.pickupMaxDate() && s.pickupDate > this.pickupMaxDate()) return; // hors période (bûches)
     this._checkoutBusy = true;
     this.setState({ checkoutBusy: true });
     try {
@@ -2181,7 +2216,7 @@ class Component extends DCLogic {
       desc: p.desc,
       img: p.img,
       priceLabel: this.priceFromLabel(p),
-      delayShort: p.delayShort || '72 h à l’avance',
+      delayShort: this.delaiCourt(p),
       onOpen: () => this.openProduct(p),
     }));
     const catEmpty = visibleProducts.length === 0;
@@ -2242,7 +2277,19 @@ class Component extends DCLogic {
     const farSupp = kmKnown && kmVal > this.FREE_ZONE_KM && kmVal <= this.MAX_DELIVERY_KM;
     const freeShip = isHome && subtotal >= 60 && kmKnown && kmVal <= this.FREE_ZONE_KM;
     const pickupMin = this.pickupMinDate();
-    const pickupOk = !!s.pickupDate && s.pickupDate >= pickupMin;
+    const pickupMax = this.pickupMaxDate();
+    const pickupFenetre = this.fenetrePanier();
+    const pickupOk = !!s.pickupDate && s.pickupDate >= pickupMin && (!pickupMax || s.pickupDate <= pickupMax);
+    const delaiTexte = this.pickupLeadDays() >= 10
+      ? 'Délai minimum : 10 jours (number cake ou création sur-mesure).'
+      : 'Délai minimum : 72 h pour les pâtisseries de la carte.';
+    let pickupHint = delaiTexte;
+    if (pickupFenetre) {
+      pickupHint = pickupMin > pickupMax
+        ? pickupFenetre.fini + ' Retirez-les du panier pour commander.'
+        : pickupFenetre.texte + ' ' + delaiTexte;
+    }
+    if (s.pickupDate && !pickupOk && !(pickupFenetre && pickupMin > pickupMax)) pickupHint = 'Cette date n’est pas possible. ' + pickupHint;
     const canCheckout = cartCount > 0 && s.cgvAccepted && feeKnown && pickupOk && !s.checkoutBusy;
     // Acompte : 30 % en click & collect, sinon paiement intégral.
     const isCollect = !isHome;
@@ -2293,7 +2340,10 @@ class Component extends DCLogic {
       modalHasChoices: hasChoices,
       modalName: modalP ? modalP.name : '',
       modalDesc: modalP ? modalP.desc : '',
-      modalDelayLabel: modalP ? (modalP.delay || "Fabriqué à la commande : à commander au moins 72 h avant le retrait ou la livraison.") : '',
+      modalDelayLabel: !modalP ? '' : (this.fenetreProduit(modalP)
+        ? (this.produitCommandable(modalP) ? this.fenetreProduit(modalP).texte + ' À commander au moins 72 h avant.' : this.fenetreProduit(modalP).fini)
+        : (modalP.delay || "Fabriqué à la commande : à commander au moins 72 h avant le retrait ou la livraison.")),
+      modalAddLabel: modalP && !this.produitCommandable(modalP) ? 'Commandes terminées' : 'Ajouter au panier',
       modalImg: modalImgs[imgIdx] || (modalP ? modalP.img : ''),
       modalThumbs,
       modalHasThumbs: modalImgs.length > 1,
@@ -2410,9 +2460,8 @@ class Component extends DCLogic {
       pickupMin,
       pickupDate: s.pickupDate,
       onPickupDate: this.onPickupDate,
-      pickupHint: this.pickupLeadDays() >= 10
-        ? 'Délai minimum : 10 jours (number cake ou création sur-mesure).'
-        : 'Délai minimum : 72 h pour les pâtisseries de la carte.',
+      pickupMax,
+      pickupHint,
       openCart: this.openCart,
       closeCart: this.closeCart,
       checkout: this.checkout,

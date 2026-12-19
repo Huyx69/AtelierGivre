@@ -21,15 +21,22 @@ const Stripe = require('stripe');
 const SUPABASE_URL = 'https://viuojsmxtvgxmajmpzge.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_sLOg6MB-rq1858Xw0kp9pw_eQou1lQl';
 
+// Dates de retrait / livraison imposées par catégorie (mêmes valeurs que FENETRES_RETRAIT sur le site).
+//   Bûches de Noël : uniquement du 27 au 31 décembre 2026.
+const FENETRES_RETRAIT = {
+  'Noël': { du: '2026-12-27', au: '2026-12-31', nom: 'Les bûches de Noël', periode: 'du 27 au 31 décembre' },
+};
+
 // Charge les produits et renvoie une fonction prix(clé) → prix en euros (ou null si inconnu).
+//   priceOf.categorie(id) donne la catégorie du produit (pour les dates imposées).
 async function loadPriceResolver() {
-  const r = await fetch(SUPABASE_URL + '/rest/v1/products?select=id,options,variants,active', {
+  const r = await fetch(SUPABASE_URL + '/rest/v1/products?select=id,category,options,variants,active', {
     headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY },
   });
   if (!r.ok) throw new Error('catalogue indisponible');
   const byId = {};
   (await r.json()).forEach((p) => { byId[p.id] = p; });
-  return (key) => {
+  const priceOf = (key) => {
     const parts = String(key).split('@');
     const p = byId[parts[0]];
     if (!p || p.active === false) return null;
@@ -45,6 +52,8 @@ async function loadPriceResolver() {
     const o = (opts || []).find((x) => x.label === optLabel);
     return o ? Number(o.price) : null;
   };
+  priceOf.categorie = (id) => (byId[id] ? byId[id].category : null);
+  return priceOf;
 }
 
 // ── Number Cake : mêmes constantes que le site ──
@@ -107,6 +116,13 @@ exports.handler = async (event) => {
     priceOf = await loadPriceResolver();
   } catch (e) {
     return { statusCode: 503, headers, body: JSON.stringify({ error: 'Catalogue momentanément indisponible, réessayez.' }) };
+  }
+  // ── Dates imposées (ex. bûches de Noël : retrait ou livraison du 27 au 31 décembre uniquement) ──
+  for (const it of items) {
+    const f = it && FENETRES_RETRAIT[priceOf.categorie(String(it.key || '').split('@')[0])];
+    if (f && (pickupDate < f.du || pickupDate > f.au)) {
+      return { statusCode: 400, headers, body: JSON.stringify({ error: f.nom + ' sont à retirer ou à faire livrer ' + f.periode + ' uniquement.' }) };
+    }
   }
   const lines = [];
   let subtotalCents = 0;
