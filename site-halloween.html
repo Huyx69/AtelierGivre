@@ -1830,25 +1830,49 @@ class Component extends DCLogic {
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   };
   // Dates de retrait / livraison imposées par catégorie (même règle côté serveur, create-checkout.js).
-  //   Bûches de Noël : uniquement du 27 au 31 décembre 2026.
+  //   du / au : première et dernière date possibles ('' = pas de limite) ; bloque : périodes interdites.
+  //   Bûches de Noël : pas de retrait ni de livraison du 23 au 26 décembre, et rien après le 31.
   FENETRES_RETRAIT = {
-    'Noël': { du: '2026-12-27', au: '2026-12-31', texte: 'Bûches de Noël : retrait ou livraison du 27 au 31 décembre uniquement.', fini: 'Les commandes de bûches de Noël sont terminées pour cette saison.', courte: 'Retrait du 27 au 31 décembre' },
+    'Noël': {
+      du: '', au: '2026-12-31',
+      bloque: [{ du: '2026-12-23', au: '2026-12-26' }],
+      texte: 'Bûches de Noël : pas de retrait ni de livraison du 23 au 26 décembre. Possible jusqu’au 22, puis du 27 au 31 décembre.',
+      fini: 'Les commandes de bûches de Noël sont terminées pour cette saison.',
+      courte: '72 h à l’avance · sauf du 23 au 26 déc.',
+    },
   };
   fenetreProduit = (p) => (p && this.FENETRES_RETRAIT[p.cat]) || null;
-  // Période commune aux articles du panier qui en ont une (null si aucun).
+  // Règle commune aux articles du panier qui en ont une (null si aucun).
   fenetrePanier = () => {
     let f = null;
     this.state.cart.forEach((it) => {
       const g = this.fenetreProduit(this.productById(it.id));
       if (!g) return;
-      f = f ? { du: g.du > f.du ? g.du : f.du, au: g.au < f.au ? g.au : f.au, texte: g.texte, fini: g.fini } : g;
+      f = !f ? { ...g, bloque: g.bloque || [] } : {
+        du: g.du > f.du ? g.du : f.du,
+        au: !f.au || (g.au && g.au < f.au) ? g.au : f.au,
+        bloque: f.bloque.concat(g.bloque || []),
+        texte: g.texte, fini: g.fini, courte: g.courte,
+      };
     });
     return f;
   };
-  // Un produit à dates imposées n'est plus commandable quand le délai de 72 h dépasse sa dernière date.
+  dateBloquee = (f, d) => !!f && (f.bloque || []).some((b) => d >= b.du && d <= b.au);
+  // Première date autorisée à partir de « d » (saute les périodes bloquées).
+  premiereDate = (f, d) => {
+    if (f && f.du > d) d = f.du;
+    for (let n = 0; n < 10 && this.dateBloquee(f, d); n++) {
+      const b = f.bloque.find((x) => d >= x.du && d <= x.au);
+      const j = new Date(b.au + 'T12:00:00'); j.setDate(j.getDate() + 1);
+      const p = (k) => String(k).padStart(2, '0');
+      d = j.getFullYear() + '-' + p(j.getMonth() + 1) + '-' + p(j.getDate());
+    }
+    return d;
+  };
+  // Un produit à dates imposées n'est plus commandable quand plus aucune date n'est possible (délai 72 h compris).
   produitCommandable = (p) => {
     const f = this.fenetreProduit(p);
-    return !f || this.dateDans(3) <= f.au;
+    return !f || !f.au || this.premiereDate(f, this.dateDans(3)) <= f.au;
   };
   // Délai affiché sur les cartes produit.
   delaiCourt = (p) => {
@@ -1856,12 +1880,10 @@ class Component extends DCLogic {
     if (f) return this.produitCommandable(p) ? f.courte : 'Commandes terminées';
     return p.delayShort || '72 h à l’avance';
   };
-  pickupMinDate = () => {
-    const d = this.dateDans(this.pickupLeadDays());
-    const f = this.fenetrePanier();
-    return f && f.du > d ? f.du : d;
-  };
+  pickupMinDate = () => this.premiereDate(this.fenetrePanier(), this.dateDans(this.pickupLeadDays()));
   pickupMaxDate = () => { const f = this.fenetrePanier(); return f ? f.au : ''; };
+  // Date choisie valable : délai respecté, avant la dernière date, hors périodes bloquées.
+  pickupValide = (d) => !!d && d >= this.pickupMinDate() && (!this.pickupMaxDate() || d <= this.pickupMaxDate()) && !this.dateBloquee(this.fenetrePanier(), d);
 
   setCat = (name) => this.setState({ activeCat: name });
 
@@ -2032,8 +2054,7 @@ class Component extends DCLogic {
     const subtotal = s.cart.reduce((a, b) => a + b.price * b.qty, 0);
     const deliveryFee = this.feeFor(subtotal);
     if (deliveryFee === null) return; // distance de livraison manquante
-    if (!s.pickupDate || s.pickupDate < this.pickupMinDate()) return; // date manquante ou trop proche
-    if (this.pickupMaxDate() && s.pickupDate > this.pickupMaxDate()) return; // hors période (bûches)
+    if (!this.pickupValide(s.pickupDate)) return; // date manquante, trop proche ou hors période (bûches)
     this._checkoutBusy = true;
     this.setState({ checkoutBusy: true });
     try {
@@ -2279,17 +2300,17 @@ class Component extends DCLogic {
     const pickupMin = this.pickupMinDate();
     const pickupMax = this.pickupMaxDate();
     const pickupFenetre = this.fenetrePanier();
-    const pickupOk = !!s.pickupDate && s.pickupDate >= pickupMin && (!pickupMax || s.pickupDate <= pickupMax);
+    const pickupOk = this.pickupValide(s.pickupDate);
     const delaiTexte = this.pickupLeadDays() >= 10
       ? 'Délai minimum : 10 jours (number cake ou création sur-mesure).'
       : 'Délai minimum : 72 h pour les pâtisseries de la carte.';
     let pickupHint = delaiTexte;
     if (pickupFenetre) {
-      pickupHint = pickupMin > pickupMax
+      pickupHint = pickupMax && pickupMin > pickupMax
         ? pickupFenetre.fini + ' Retirez-les du panier pour commander.'
         : pickupFenetre.texte + ' ' + delaiTexte;
     }
-    if (s.pickupDate && !pickupOk && !(pickupFenetre && pickupMin > pickupMax)) pickupHint = 'Cette date n’est pas possible. ' + pickupHint;
+    if (s.pickupDate && !pickupOk && !(pickupFenetre && pickupMax && pickupMin > pickupMax)) pickupHint = 'Cette date n’est pas possible. ' + pickupHint;
     const canCheckout = cartCount > 0 && s.cgvAccepted && feeKnown && pickupOk && !s.checkoutBusy;
     // Acompte : 30 % en click & collect, sinon paiement intégral.
     const isCollect = !isHome;

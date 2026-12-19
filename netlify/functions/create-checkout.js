@@ -22,10 +22,17 @@ const SUPABASE_URL = 'https://viuojsmxtvgxmajmpzge.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_sLOg6MB-rq1858Xw0kp9pw_eQou1lQl';
 
 // Dates de retrait / livraison imposées par catégorie (mêmes valeurs que FENETRES_RETRAIT sur le site).
-//   Bûches de Noël : uniquement du 27 au 31 décembre 2026.
+//   du / au : première et dernière date possibles ('' = pas de limite) ; bloque : périodes interdites.
+//   Bûches de Noël : pas de retrait ni de livraison du 23 au 26 décembre, et rien après le 31.
 const FENETRES_RETRAIT = {
-  'Noël': { du: '2026-12-27', au: '2026-12-31', nom: 'Les bûches de Noël', periode: 'du 27 au 31 décembre' },
+  'Noël': {
+    du: '', au: '2026-12-31',
+    bloque: [{ du: '2026-12-23', au: '2026-12-26' }],
+    message: 'Bûches de Noël : pas de retrait ni de livraison du 23 au 26 décembre (possible jusqu’au 22, puis du 27 au 31 décembre).',
+  },
 };
+const dateHorsFenetre = (f, d) => (f.du && d < f.du) || (f.au && d > f.au)
+  || (f.bloque || []).some((b) => d >= b.du && d <= b.au);
 
 // Charge les produits et renvoie une fonction prix(clé) → prix en euros (ou null si inconnu).
 //   priceOf.categorie(id) donne la catégorie du produit (pour les dates imposées).
@@ -117,11 +124,11 @@ exports.handler = async (event) => {
   } catch (e) {
     return { statusCode: 503, headers, body: JSON.stringify({ error: 'Catalogue momentanément indisponible, réessayez.' }) };
   }
-  // ── Dates imposées (ex. bûches de Noël : retrait ou livraison du 27 au 31 décembre uniquement) ──
+  // ── Dates imposées (ex. bûches de Noël : rien du 23 au 26 décembre ni après le 31) ──
   for (const it of items) {
     const f = it && FENETRES_RETRAIT[priceOf.categorie(String(it.key || '').split('@')[0])];
-    if (f && (pickupDate < f.du || pickupDate > f.au)) {
-      return { statusCode: 400, headers, body: JSON.stringify({ error: f.nom + ' sont à retirer ou à faire livrer ' + f.periode + ' uniquement.' }) };
+    if (f && dateHorsFenetre(f, pickupDate)) {
+      return { statusCode: 400, headers, body: JSON.stringify({ error: f.message }) };
     }
   }
   const lines = [];
