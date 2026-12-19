@@ -23,11 +23,13 @@ const SUPABASE_KEY = 'sb_publishable_sLOg6MB-rq1858Xw0kp9pw_eQou1lQl';
 
 // Dates de retrait / livraison imposées par catégorie (mêmes valeurs que FENETRES_RETRAIT sur le site).
 //   du / au : première et dernière date possibles ('' = pas de limite) ; bloque : périodes interdites.
-//   Bûches de Noël : pas de retrait ni de livraison du 23 au 26 décembre, et rien après le 31.
+//   express : délai réduit (en jours) pour un retrait ou une livraison jusqu'à la date « jusqua ».
+//   Bûches de Noël : la veille pour le lendemain jusqu'au 22, rien du 23 au 26, puis 72 h du 27 au 31.
 const FENETRES_RETRAIT = {
   'Noël': {
     du: '', au: '2026-12-31',
     bloque: [{ du: '2026-12-23', au: '2026-12-26' }],
+    express: { jusqua: '2026-12-22', jours: 1 },
     message: 'Bûches de Noël : pas de retrait ni de livraison du 23 au 26 décembre (possible jusqu’au 22, puis du 27 au 31 décembre).',
   },
 };
@@ -107,15 +109,17 @@ exports.handler = async (event) => {
     return { statusCode: 400, headers, body: JSON.stringify({ error: 'Panier vide' }) };
   }
 
-  // ── Date souhaitée : délai minimum 10 j (number cake) sinon 72 h ──
-  const leadDays = items.some((it) => it && it.id === 'number-cake') ? 10 : 3;
-  const minDate = new Date(); minDate.setHours(0, 0, 0, 0); minDate.setDate(minDate.getDate() + leadDays);
-  const pad = (n) => String(n).padStart(2, '0');
-  const minDateStr = minDate.getFullYear() + '-' + pad(minDate.getMonth() + 1) + '-' + pad(minDate.getDate());
+  // ── Date souhaitée (le délai minimum est vérifié article par article plus bas) ──
   const pickupDate = String(payload.pickupDate || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(pickupDate) || pickupDate < minDateStr) {
-    return { statusCode: 400, headers, body: JSON.stringify({ error: 'Date de retrait/livraison invalide ou trop proche (délai minimum ' + leadDays + ' jours).' }) };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(pickupDate)) {
+    return { statusCode: 400, headers, body: JSON.stringify({ error: 'Date de retrait/livraison invalide.' }) };
   }
+  // Date du jour à l'heure de Paris + n jours, au format AAAA-MM-JJ.
+  const aujourdhui = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+  const dateDans = (n) => {
+    const d = new Date(aujourdhui + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  };
 
   // ── Reconstruction du panier avec des prix DE CONFIANCE (lus depuis la base) ──
   let priceOf;
@@ -124,9 +128,15 @@ exports.handler = async (event) => {
   } catch (e) {
     return { statusCode: 503, headers, body: JSON.stringify({ error: 'Catalogue momentanément indisponible, réessayez.' }) };
   }
-  // ── Dates imposées (ex. bûches de Noël : rien du 23 au 26 décembre ni après le 31) ──
+  // ── Délai minimum (10 j number cake, 72 h sinon, réduit pour les bûches jusqu'au 22) et dates imposées ──
   for (const it of items) {
-    const f = it && FENETRES_RETRAIT[priceOf.categorie(String(it.key || '').split('@')[0])];
+    if (!it) continue;
+    const f = FENETRES_RETRAIT[priceOf.categorie(String(it.key || '').split('@')[0])];
+    const leadDays = it.id === 'number-cake' ? 10
+      : (f && f.express && pickupDate <= f.express.jusqua ? f.express.jours : 3);
+    if (pickupDate < dateDans(leadDays)) {
+      return { statusCode: 400, headers, body: JSON.stringify({ error: 'Date de retrait/livraison trop proche (délai minimum ' + leadDays + (leadDays > 1 ? ' jours' : ' jour') + ').' }) };
+    }
     if (f && dateHorsFenetre(f, pickupDate)) {
       return { statusCode: 400, headers, body: JSON.stringify({ error: f.message }) };
     }
